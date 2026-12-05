@@ -12,10 +12,6 @@ time series credible interval ribbons.
 # =============================================================================
 
 # Canonical polygon decomposition and centroid extraction routines are provided by Tethys
-const _poly_xy = poly_xy
-const _centroids_xy = centroids_xy
-const _extract_polygons = extract_polygons
-const _extract_centroids = extract_centroids
 
 """
     _get_cscheme(cmap)
@@ -130,7 +126,7 @@ function _choropleth_impl(
             if length(poly) < 3
                 continue
             end
-            xs, ys = _poly_xy(poly)
+            xs, ys = poly_xy(poly)
             if closed && !isempty(xs) && (xs[1], ys[1]) != (xs[end], ys[end])
                 push!(xs, xs[1])
                 push!(ys, ys[1])
@@ -181,7 +177,7 @@ function _choropleth_impl(
         if length(poly) < 3
             continue
         end
-        xs, ys = _poly_xy(poly)
+        xs, ys = poly_xy(poly)
         if closed && !isempty(xs) && (xs[1], ys[1]) != (xs[end], ys[end])
             push!(xs, xs[1])
             push!(ys, ys[1])
@@ -269,8 +265,6 @@ function choropleth(
 end
 
 # Canonical spatial domain grid and continuous surface interpolation routines are provided by Tethys
-const _build_spatial_domain_grid = build_spatial_domain_grid
-const _reconstruct_spatial_surface = reconstruct_spatial_surface
 
 """
     plot_spatial_surface(coords, values; grid_res=150, ext_factor=0.05,
@@ -304,7 +298,7 @@ function plot_spatial_surface(
     c_mat = Matrix{Float64}(coords)
     v_vec = vec(collect(Float64, values))
 
-    recon = _reconstruct_spatial_surface(
+    recon = reconstruct_spatial_surface(
         c_mat, v_vec; grid_res = grid_res, ext_factor = ext_factor
     )
     grid_x, grid_y, Z = recon.grid_x, recon.grid_y, recon.surface
@@ -339,7 +333,7 @@ function plot_spatial_surface(
     if !isnothing(polygons)
         for poly in polygons
             if length(poly) >= 3
-                xs, ys = _poly_xy(poly)
+                xs, ys = poly_xy(poly)
                 if !isempty(xs)
                     Plots.plot!(
                         p, xs, ys,
@@ -373,7 +367,7 @@ function plot_spatial_surface(
     values::AbstractVector{<:Real};
     kwargs...
 )
-    xs, ys = _centroids_xy(coords)
+    xs, ys = centroids_xy(coords)
     return plot_spatial_surface([xs ys], values; kwargs...)
 end
 
@@ -424,8 +418,8 @@ boundary hulls, and raw data points. Supports `mode=:plots` (Plots.jl) or
 `mode=:leaflet` (interactive HTML).
 """
 function spatial_graph_plot(au::NamedTuple, g; kwargs...)
-    polys = _extract_polygons(au)
-    cents = _extract_centroids(au)
+    polys = extract_polygons(au)
+    cents = extract_centroids(au)
     return spatial_graph_plot(cents, g; polygons = polys, kwargs...)
 end
 
@@ -486,7 +480,7 @@ function spatial_graph_plot(
     if !isnothing(polygons)
         for poly in polygons
             if length(poly) > 2
-                xs, ys = _poly_xy(poly)
+                xs, ys = poly_xy(poly)
                 if !isempty(xs) && (xs[1], ys[1]) != (xs[end], ys[end])
                     push!(xs, xs[1])
                     push!(ys, ys[1])
@@ -506,7 +500,7 @@ function spatial_graph_plot(
     end
 
     if !isnothing(g)
-        edges_list, _ = _extract_graph_edges_and_degrees(g, length(centroids))
+        edges_list, _ = extract_graph_edges_and_degrees(g, length(centroids))
         for (u, v) in edges_list
             if u <= length(centroids) && v <= length(centroids)
                 p1, p2 = centroids[u], centroids[v]
@@ -532,7 +526,7 @@ function spatial_graph_plot(
     end
 
     if !isnothing(centroids) && !isempty(centroids)
-        xs, ys = _centroids_xy(centroids)
+        xs, ys = centroids_xy(centroids)
         Plots.scatter!(
             p, xs, ys,
             markersize = node_size,
@@ -543,7 +537,7 @@ function spatial_graph_plot(
     end
 
     if !isnothing(hull_coords) && length(hull_coords) > 2
-        bx, by = _poly_xy(hull_coords)
+        bx, by = poly_xy(hull_coords)
         if !isempty(bx)
             Plots.plot!(p, bx, by, color = :black, lw = 2, ls = :dash, label = nothing)
         end
@@ -699,7 +693,7 @@ function render_paths!(
     if !isnothing(poly_list)
         for poly in poly_list
             if length(poly) > 2
-                px, py = _poly_xy(poly)
+                px, py = poly_xy(poly)
                 Plots.plot!(
                     p, px, py,
                     seriestype = :shape,
@@ -780,7 +774,7 @@ function map_point_occupancy(
     if !isnothing(polygons)
         for poly in polygons
             if length(poly) > 2
-                xs, ys = _poly_xy(poly)
+                xs, ys = poly_xy(poly)
                 if !isempty(xs)
                     Plots.plot!(
                         p, xs, ys,
@@ -799,7 +793,7 @@ function map_point_occupancy(
     if !isnothing(polygons) && 1 <= id <= length(polygons)
         poly = polygons[id]
         if length(poly) > 2
-            xs, ys = _poly_xy(poly)
+            xs, ys = poly_xy(poly)
             if !isempty(xs)
                 Plots.plot!(
                     p, xs, ys,
@@ -815,7 +809,7 @@ function map_point_occupancy(
     end
 
     if !isnothing(centroids) && !isempty(centroids)
-        xs, ys = _centroids_xy(centroids)
+        xs, ys = centroids_xy(centroids)
         Plots.scatter!(p, xs, ys, markersize = 3, color = :black, label = nothing)
     end
 
@@ -841,7 +835,7 @@ end
                          colorbar_label=nothing, clims=nothing, center_zero=false, kwargs...)
 
 Renders a spatial scalar field across polygonal areal units, specifically designed
-for regular hexagonal lattices (e.g. constructed via `build_hex_mesh_planar`).
+for regular hexagonal lattices (e.g. constructed via `build_hex_mesh`).
 """
 function plot_hexagonal_field(
     values::AbstractVector{<:Real},
@@ -854,7 +848,7 @@ function plot_hexagonal_field(
     center_zero::Bool = false,
     kwargs...
 )
-    polys = _extract_polygons(au)
+    polys = extract_polygons(au)
     n_p = length(polys)
     n_v = length(values)
     if n_p != n_v
@@ -915,7 +909,7 @@ function plot_hsi_choropleth(
             kwargs...
         )
     end
-    polys = _extract_polygons(au)
+    polys = extract_polygons(au)
     p = _choropleth_impl(
         polys, hsi;
         title = title,
@@ -928,7 +922,7 @@ function plot_hsi_choropleth(
     )
 
     if show_centroids
-        cents = _extract_centroids(au)
+        cents = extract_centroids(au)
         xs = [c[1] for c in cents]
         ys = [c[2] for c in cents]
         Plots.scatter!(
@@ -942,7 +936,7 @@ function plot_hsi_choropleth(
     end
 
     if show_hull && hasproperty(au, :hull_coords) && !isnothing(au.hull_coords)
-        bx, by = _poly_xy(au.hull_coords)
+        bx, by = poly_xy(au.hull_coords)
         if !isempty(bx)
             Plots.plot!(p, bx, by, color = :black, lw = 1.5, ls = :dash, label = nothing)
         end
@@ -977,7 +971,7 @@ function plot_diffusion_map(
             kwargs...
         )
     end
-    polys = _extract_polygons(au)
+    polys = extract_polygons(au)
     S = length(polys)
     diff_vec = diffusion isa Real ? fill(Float64(diffusion), S) : Float64.(diffusion)
 
@@ -1026,7 +1020,7 @@ function plot_residence_time_map(
         pi_vec = pi_next
     end
 
-    polys = _extract_polygons(au)
+    polys = extract_polygons(au)
     return _choropleth_impl(
         polys, pi_vec;
         title = title,
@@ -1080,7 +1074,7 @@ function plot_advection_arrows(
         )
     end
 
-    cents = _extract_centroids(au)
+    cents = extract_centroids(au)
     S = length(cents)
     vx = zeros(Float64, S)
     vy = zeros(Float64, S)
@@ -1140,11 +1134,11 @@ function plot_advection_arrows(
             kwargs...
         )
     elseif background == :polygons
-        polys = _extract_polygons(au)
+        polys = extract_polygons(au)
         p_base = Plots.plot(aspect_ratio = :equal, title = title, legend = false; kwargs...)
         for poly in polys
             if length(poly) > 2
-                xs, ys = _poly_xy(poly)
+                xs, ys = poly_xy(poly)
                 Plots.plot!(
                     p_base, xs, ys,
                     seriestype = :shape,
@@ -1236,8 +1230,8 @@ function plot_advection_arrows(
     background::Symbol = :polygons,
     kwargs...
 )
-    polys = _extract_polygons(au)
-    cents = haskey(kwargs, :centroids) ? kwargs[:centroids] : _extract_centroids(au)
+    polys = extract_polygons(au)
+    cents = haskey(kwargs, :centroids) ? kwargs[:centroids] : extract_centroids(au)
     S = length(cents)
     @assert length(vx) == S && length(vy) == S "length(vx) and length(vy) must equal length(centroids) ($S)"
 
@@ -1245,7 +1239,7 @@ function plot_advection_arrows(
         p_b = Plots.plot(aspect_ratio = :equal, title = title, legend = false; kwargs...)
         for poly in polys
             if length(poly) > 2
-                xs, ys = _poly_xy(poly)
+                xs, ys = poly_xy(poly)
                 Plots.plot!(
                     p_b, xs, ys,
                     seriestype = :shape,
@@ -1299,7 +1293,6 @@ function plot_advection_arrows(
     return p_base
 end
 
-const plot_velocity_field = plot_advection_arrows
 
 # =============================================================================
 # Section 5: Hydrodynamic Diagnostics
@@ -1504,7 +1497,7 @@ function plot_hydrodynamic_section(
     title = nothing,
     kwargs...
 )
-    cents = _extract_centroids(au)
+    cents = extract_centroids(au)
     lons = [Float64(c[1]) for c in cents]
     lats = [Float64(c[2]) for c in cents]
 

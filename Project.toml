@@ -19,13 +19,7 @@ Tethys = "013929ef-fbce-4b30-8473-b78df773f4d1"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [sources]
-Tethys = {path = "C:\\home\\jae\\projects\\Tethys"}
-
-[extras]
-Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
-
-[targets]
-test = ["Test"]
+Tethys = {path = "../Tethys"}
 
 [compat]
 ColorSchemes = "3"
@@ -39,7 +33,13 @@ Printf = "1"
 SparseArrays = "1"
 Statistics = "1"
 StatsBase = "0.34"
-Tethys = "0.1"
 Test = "1"
+Tethys = "0.1"
 Unitful = "1"
 julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

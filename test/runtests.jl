@@ -80,7 +80,7 @@ using LinearAlgebra
         p_adv = plot_advection_arrows(au; hsi = [0.2, 0.9], velocity = 1.5)
         @test p_adv isa Plots.Plot
 
-        p_vel = plot_velocity_field(au; hsi = [0.2, 0.9])
+        p_vel = plot_advection_arrows(au; hsi = [0.2, 0.9])
         @test p_vel isa Plots.Plot
     end
 

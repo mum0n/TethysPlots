@@ -86,9 +86,6 @@ function save_html(m::LeafletMap, filepath::AbstractString)::String
     return abspath(final_path)
 end
 
-function save_plot(m::LeafletMap, filepath::AbstractString; kwargs...)::String
-    return save_html(m, filepath)
-end
 
 function save_html(html_str::AbstractString, filepath::AbstractString)::String
     dir = dirname(filepath)
@@ -264,12 +261,6 @@ end
 # =============================================================================
 
 # Canonical coordinate transformation routines and types are provided by Tethys
-const _is_geographic_coordinates = is_geographic_coordinates
-const _extract_wkt = extract_wkt
-const _is_wgs84_wkt = is_wgs84_wkt
-const _build_coordinate_transformer = build_coordinate_transformer
-const _transform_point = transform_point
-const _transform_polygon = transform_polygon
 
 
 
@@ -698,7 +689,8 @@ function leaflet_choropleth(
     end
 
     # Extract WKT from au if provided
-    wkt_str = !isnothing(wkt) ? string(wkt) : _extract_wkt(au)
+    wkt_str = !isnothing(wkt) ? string(wkt) : extract_wkt(au)
+    effective_geo = isnothing(wkt_str) && isnothing(is_geo) ? true : is_geo
 
     # Collect all raw coordinates to configure transformer
     all_raw_pts = Tuple{Float64, Float64}[]
@@ -710,7 +702,7 @@ function leaflet_choropleth(
         end
     end
 
-    tf = _build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=is_geo, lon_center=-160.0, lat_center=0.0)
+    tf = build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=effective_geo, lon_center=-160.0, lat_center=0.0)
 
     # Build GeoJSON Features
     features_json = String[]
@@ -723,7 +715,7 @@ function leaflet_choropleth(
             continue
         end
 
-        poly_trans = _transform_polygon(tf, poly)
+        poly_trans = transform_polygon(tf, poly)
         if length(poly_trans) < 3
             continue
         end
@@ -925,14 +917,12 @@ function leaflet_choropleth(
 end
 
 # Multi-dispatch alias for standard choropleth
-const leaflet_spatial_map = leaflet_choropleth
 
 
-const _extract_graph_edges_and_degrees = extract_graph_edges_and_degrees
 
 function leaflet_spatial_graph(au::NamedTuple, g; kwargs...)
-    polys = _extract_polygons(au)
-    cents = _extract_centroids(au)
+    polys = extract_polygons(au)
+    cents = extract_centroids(au)
     return leaflet_spatial_graph(cents, g; polygons = polys, kwargs...)
 end
 
@@ -969,7 +959,8 @@ function leaflet_spatial_graph(
     kwargs...
 )::LeafletMap
     S = length(centroids)
-    wkt_str = !isnothing(wkt) ? string(wkt) : _extract_wkt(au)
+    wkt_str = !isnothing(wkt) ? string(wkt) : extract_wkt(au)
+    effective_geo = isnothing(wkt_str) && isnothing(is_geo) ? true : is_geo
 
     # Collect all points to configure transformer
     all_raw_pts = Tuple{Float64, Float64}[]
@@ -993,18 +984,18 @@ function leaflet_spatial_graph(
         end
     end
 
-    tf = _build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=is_geo, lon_center=-160.0, lat_center=0.0)
+    tf = build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=effective_geo, lon_center=-160.0, lat_center=0.0)
 
     all_lats = Float64[]
     all_lngs = Float64[]
 
     # 1. Centroid Nodes GeoJSON
-    edges_list, degs_list = _extract_graph_edges_and_degrees(g, S)
+    edges_list, degs_list = extract_graph_edges_and_degrees(g, S)
     nodes_json = String[]
     for i in 1:S
         c = centroids[i]
         orig_x, orig_y = round(float(c[1]), digits=2), round(float(c[2]), digits=2)
-        c_trans = _transform_point(tf, c)
+        c_trans = transform_point(tf, c)
         push!(all_lngs, c_trans[1])
         push!(all_lats, c_trans[2])
         deg_i = i <= length(degs_list) ? degs_list[i] : 0
@@ -1022,8 +1013,8 @@ function leaflet_spatial_graph(
     edges_json = String[]
     for (u, v) in edges_list
         if u <= S && v <= S
-            c1_trans = _transform_point(tf, centroids[u])
-            c2_trans = _transform_point(tf, centroids[v])
+            c1_trans = transform_point(tf, centroids[u])
+            c2_trans = transform_point(tf, centroids[v])
             f = """{
               "type": "Feature",
               "properties": { "src": $u, "dst": $v },
@@ -1042,7 +1033,7 @@ function leaflet_spatial_graph(
     if !isnothing(polygons)
         for (i, p) in enumerate(polygons)
             if length(p) > 2
-                p_trans = _transform_polygon(tf, p)
+                p_trans = transform_polygon(tf, p)
                 if length(p_trans) > 2
                     coords = ["[$(pt[1]), $(pt[2])]" for pt in p_trans]
                     if coords[1] != coords[end]
@@ -1064,7 +1055,7 @@ function leaflet_spatial_graph(
     # 4. Hull GeoJSON
     hull_json = ""
     if !isnothing(hull_coords) && length(hull_coords) > 2
-        h_trans = _transform_polygon(tf, hull_coords)
+        h_trans = transform_polygon(tf, hull_coords)
         if length(h_trans) > 2
             h_coords = ["[$(pt[1]), $(pt[2])]" for pt in h_trans]
             if h_coords[1] != h_coords[end]
@@ -1082,7 +1073,7 @@ function leaflet_spatial_graph(
     if !isnothing(pts)
         for (i, pt) in enumerate(pts)
             if length(pt) >= 2 && !isnan(pt[1]) && !isnan(pt[2])
-                pt_trans = _transform_point(tf, pt)
+                pt_trans = transform_point(tf, pt)
                 push!(pts_json, """{
                   "type": "Feature",
                   "properties": { "pt_id": $i },
@@ -1407,8 +1398,9 @@ function leaflet_advection_arrows(
     vx = zeros(Float64, S)
     vy = zeros(Float64, S)
 
-    wkt_str = !isnothing(wkt) ? string(wkt) : _extract_wkt(au)
-    tf = _build_coordinate_transformer(au.centroids; wkt=wkt_str, is_geo=is_geo, lon_center=-160.0, lat_center=0.0)
+    wkt_str = !isnothing(wkt) ? string(wkt) : extract_wkt(au)
+    effective_geo = isnothing(wkt_str) && isnothing(is_geo) ? true : is_geo
+    tf = build_coordinate_transformer(au.centroids; wkt=wkt_str, is_geo=effective_geo, lon_center=-160.0, lat_center=0.0)
 
     if !isnothing(hsi) && hasproperty(au, :W) && !isnothing(au.W)
         W = au.W
@@ -1481,7 +1473,7 @@ function leaflet_advection_arrows(
     for i in 1:S
         sp = speeds[i]
         if sp >= speed_cutoff && max_sp > 1e-12
-            c0_trans = _transform_point(tf, au.centroids[i])
+            c0_trans = transform_point(tf, au.centroids[i])
             dx_trans = vx[i] * scale_fac * tf.scale
             dy_trans = vy[i] * scale_fac * tf.scale
             x1, y1 = c0_trans[1] + dx_trans, c0_trans[2] + dy_trans
@@ -1618,7 +1610,6 @@ function leaflet_advection_arrows(
                       metadata=Dict(:n_arrows=>length(arrows_json), :max_speed=>max_sp, :is_geo=>base_map.metadata[:is_geo], :wkt=>wkt_str))
 end
 
-const leaflet_velocity_field = leaflet_advection_arrows
 
 
 # =============================================================================
@@ -1653,7 +1644,8 @@ function leaflet_spacetime_map(
     polys = hasproperty(au, :polygons) ? au.polygons : au[:polygons]
     n_poly = length(polys)
     palette = _resolve_palette(cmap)
-    wkt_str = !isnothing(wkt) ? string(wkt) : _extract_wkt(au)
+    wkt_str = !isnothing(wkt) ? string(wkt) : extract_wkt(au)
+    effective_geo = isnothing(wkt_str) && isnothing(is_geo) ? true : is_geo
 
     # Collect all polygon coordinates for transformer
     all_raw_pts = Tuple{Float64, Float64}[]
@@ -1663,7 +1655,7 @@ function leaflet_spacetime_map(
         end
     end
 
-    tf = _build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=is_geo, lon_center=-160.0, lat_center=0.0)
+    tf = build_coordinate_transformer(all_raw_pts; wkt=wkt_str, is_geo=effective_geo, lon_center=-160.0, lat_center=0.0)
 
     # Compute global min and max across all time slices
     all_vals = Float64[]
@@ -1684,7 +1676,7 @@ function leaflet_spacetime_map(
     for i in 1:n_poly
         p = polys[i]
         if length(p) > 2
-            p_trans = _transform_polygon(tf, p)
+            p_trans = transform_polygon(tf, p)
             if length(p_trans) > 2
                 c_str = ["[$(pt[1]), $(pt[2])]" for pt in p_trans]
                 for pt in p_trans

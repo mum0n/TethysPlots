@@ -46,8 +46,7 @@ graph TD
 
 * **Advection & Velocity Vector Fields**:
   Computes and displays directed movement flux and advective drift arrows over habitat
-  gradients or Markov transition probability matrices \$\Gamma\$ (`plot_advection_arrows`,
-  `plot_velocity_field`).
+  gradients or Markov transition probability matrices \$\Gamma\$ (`plot_advection_arrows`).
 
 * **Hydrodynamic Diagnostics**:
   * Brunt-Väisälä buoyancy frequency \$N^2\$ and practical salinity horizontal slices with
