@@ -9,9 +9,12 @@
 #   make epub       build an EPUB version
 #   make view       open the PDF
 #   make clean      remove LaTeX and pandoc intermediates
+#   make r-check    run the R port smoke test
 #
 # Requirements: Julia (for figures), pandoc, and a LaTeX installation
-# providing pdflatex (for the PDF target).
+# providing pdflatex (for the PDF target). The R port additionally requires R;
+# set RSCRIPT to the full path of Rscript.exe on Windows when it is not on
+# PATH.
 # =============================================================================
 
 PAPER      = TethysPlots
@@ -27,12 +30,13 @@ FIG_SCRIPT = $(FIGDIR)/generate_figures.jl
 PANDOC      ?= pandoc
 PDFENGINE   ?= pdflatex
 JULIA       ?= julia
+RSCRIPT     ?= Rscript
 
 PANDOC_COMMON = --from=markdown+tex_math_dollars+tex_math_single_backslash --citeproc --bibliography=$(BIB)
 PANDOC_PDF    = $(PANDOC_COMMON) --standalone --pdf-engine=$(PDFENGINE)
 PANDOC_HTML   = $(PANDOC_COMMON) --standalone --to=html5 --mathjax --embed-resources
 
-.PHONY: all figures pdf html docx epub view clean
+.PHONY: all figures pdf html docx epub view clean r-check
 
 all: pdf
 
@@ -58,6 +62,9 @@ $(EPUB): $(MD) $(BIB)
 html: $(HTML)
 docx: $(DOCX)
 epub: $(EPUB)
+
+r-check:
+	$(RSCRIPT) R/test_port.R
 
 ifeq ($(OS),Windows_NT)
 view: $(PDF)
