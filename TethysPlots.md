@@ -213,17 +213,18 @@ plotting session. Tick labels are reduced by one point relative to the base font
 a floor of eight points.
 
 Colour schemes are resolved by `_get_cscheme`, which accepts a `ColorScheme`, a
-`Symbol`, or any other value. Symbols are looked up in ColorSchemes with `get`; an
-unknown symbol falls back to viridis [@Smith2015]. The fallback is explicit rather than
-silent: the function is an internal helper, and callers that require a specific scheme
-can pass the scheme object directly.
+`Symbol`, a vector of hex colour strings, or any other value. Symbols are looked up in
+`ColorSchemes.colorschemes` with `get`; an unknown symbol falls back to viridis
+[@Smith2015]. Both the static and interactive backends resolve palettes through this
+same helper (sampled to 256 levels for Leaflet), ensuring consistent colour encodings
+across vector figures and interactive HTML maps.
 
 Scalar values are mapped to colours by
 
 $$
 \mathcal{C}(v) =
 \begin{cases}
-\text{light gray}, & v = \mathrm{NaN}, \\
+\text{neutral gray}, & v \notin \mathbb{R} \text{ (NaN or } \pm\infty\text{)}, \\
 C(0), & v < v_{\min}, \\
 C\!\left(\dfrac{v - v_{\min}}{v_{\max} - v_{\min}}\right), & v_{\min} \le v \le v_{\max}, \\
 C(1), & v > v_{\max},
@@ -233,27 +234,40 @@ $$
 where $C$ is the colour scheme and $v_{\min}, v_{\max}$ are the display limits. When the
 limits coincide, the normalized position is fixed at $0.5$ rather than dividing by
 zero. Values outside the limits are clipped for display only; the underlying data are
-not modified. Missing values are rendered in light gray so that they remain
-distinguishable from low values, following the cartographic principle that absence of
-data is not a magnitude [@Monmonier1991; @Tufte1983].
+not modified. Non-finite values are rendered in neutral gray in both backends so that
+they remain distinguishable from low values, following the cartographic principle that
+absence of data is not a magnitude [@Monmonier1991; @Tufte1983].
 
 ## Choropleths over areal units
 
 `choropleth` accepts polygons and an aligned value vector in either argument order. The
-static implementation validates that the two lengths agree, collects values as
-`Float64`, masks NaNs, computes display limits (explicit `clims`, or percentiles, or the
-data range), and draws each polygon as a filled shape with a thin border. A colorbar is
-added when requested. The optional `center_zero` keyword selects the divergent `RdBu`
-palette and symmetrically expands the limits around zero, which is appropriate for
-anomalies and effect estimates:
+static implementation validates that the two lengths agree, supports continuous
+(`scale = :linear` or `:log10`, with `clims = nothing` for 2nd-98th percentiles,
+`clims = :extrema` / `:full` for the full data range, or an explicit `(vmin, vmax)`
+tuple) and categorical fields (`categorical = true` or non-numeric vectors with discrete
+legends and optional `levels` ordering), and masks non-finite or missing values.
+Uncertainty can be encoded alongside point estimates via `values_sd` (inversely
+modulating polygon fill opacity under `uncertainty_mode = :alpha` in both backends, or
+rendering a two-panel figure under `uncertainty_mode = :side_by_side` in the static
+backend). Cartographic scale bars and north arrows can be added to static figures via
+`add_scale_bar!` and `add_north_arrow!` (or `show_scale_bar = true`,
+`show_north_arrow = true`). Custom `ColorSchemes.ColorScheme` objects are honoured for
+both polygon fills and the colorbar. When geographic coordinates are declared
+(`is_geo = true` or WGS84 WKT metadata in `au`), the static aspect ratio is set to
+$1 / \cos(\bar{\phi})$ at the mean latitude $\bar{\phi}$ so east-west and north-south
+distances agree locally; planar and undeclared inputs default to `:equal`. The optional
+`center_zero` keyword switches the default `:viridis` palette to the divergent `RdBu`
+palette (while preserving any explicitly supplied diverging scheme) and symmetrically
+expands the display limits around zero after percentile clipping:
 
 $$
 m = \max(|v_{\min}|, |v_{\max}|), \qquad (v_{\min}, v_{\max}) \leftarrow (-m, m).
 $$
 
-Divergent palettes such as `RdBu` then map zero to the neutral midpoint. This is the
-standard treatment for signed fields; sequential palettes are retained for positive
-quantities [@Brewer2003; @Slocum2009].
+Zero therefore maps to the neutral midpoint even for skewed distributions, though
+extreme anomalies beyond the 2nd or 98th percentile are display-clipped unless explicit
+`clims` are provided. This is the standard treatment for signed fields; sequential
+palettes are retained for positive quantities [@Brewer2003; @Slocum2009].
 
 `plot_hexagonal_field` specializes the same machinery to regular hexagonal lattices
 built by Tethys, a discrete global grid system of the kind surveyed by
@@ -352,8 +366,10 @@ f(\Delta h) =
 \end{cases}
 $$
 
-Only uphill transitions contribute, so the field points from low to high suitability.
-When a kernel is supplied instead, the field is the net displacement,
+Only uphill transitions contribute, so the habitat-suitability mode represents a
+one-sided gradient-ascent drift field that vanishes at local suitability maxima. When a
+transition kernel is supplied instead, the field is the expected one-step Markov
+displacement,
 
 $$
 \mathbf{v}_i = \sum_{j \ne i} \Gamma_{ij} (\mathbf{x}_j - \mathbf{x}_i),
@@ -385,15 +401,15 @@ $$
 {\lVert \boldsymbol{\pi}^{(m)} \boldsymbol{\Gamma} \rVert_1},
 $$
 
-for 250 iterations. Each iterate is normalized when its sum exceeds a small threshold,
-which keeps the computation stable for sub-stochastic kernels that lose mass through
+until $\lVert \boldsymbol{\pi}^{(m+1)} - \boldsymbol{\pi}^{(m)} \rVert_\infty \le 10^{-10}$
+(up to 2,000 iterations, emitting a warning with the final residual if convergence is
+not reached). Each iterate is normalized when its sum exceeds a small threshold, which
+keeps the computation stable for sub-stochastic kernels that lose mass through
 boundaries. For an irreducible, aperiodic, row-stochastic kernel the iteration converges
-to the unique stationary distribution; the fixed iteration count is a pragmatic bound
-rather than a convergence certificate [@Norris1998]. The resulting vector is rendered
-with the inferno palette and a labelled colorbar. The interactive backend performs the
-same iteration and returns the same field, which is one of the stronger arguments for
-the shared-interface design: the two renderings cannot disagree about the numerical
-content.
+to the unique stationary distribution [@Norris1998]; for reducible kernels with multiple
+recurrent classes, the limit depends on the uniform initial vector. The resulting vector
+is rendered with the inferno palette and a labelled colorbar. Both backends call the
+same shared `_stationary_distribution` helper and return the same field.
 
 ## Hydrodynamic diagnostics
 
@@ -424,13 +440,16 @@ the plotted logarithm is floored at $10^{-8}$ for display.
 
 `plot_hydrodynamic_section` constructs a vertical transect. Given a fixed coordinate
 (e.g. a latitude), it selects units within a tolerance, sorts them along the varying
-coordinate, and assembles a station-by-depth matrix from the requested variable. The
+coordinate, aggregates stations sharing duplicate varying coordinates, and assembles a
+station-by-depth matrix after validating the depth dimension against `z_coords`. The
 tolerance defaults to $1.25$ times the median spacing of the fixed coordinate, with a
-floor of $0.04$ degrees. The resulting heatmap uses variable-appropriate palettes
+floor of $0.04$ degrees. Negative elevation conventions ($z \le 0$) are normalized to
+positive downward depths and sorted in ascending order. When seafloor bathymetry is
+provided, cells with $z > z_{\text{seafloor}}$ are masked to `NaN` so sub-bottom
+entries are excluded from the water-column heatmap, and the seafloor is overlaid as a
+solid boundary line. The resulting heatmap uses variable-appropriate palettes
 (`:thermal` for temperature, `:haline` for salinity, `:viridis` for $N^2$, `:plasma`
-otherwise) and overlays the seafloor as a solid line, so that sub-bottom cells are read
-as bathymetric boundary rather than as data. The depth axis is inverted, matching
-oceanographic convention.
+otherwise) with an inverted depth axis matching oceanographic convention.
 
 ## Kernel density and interval time series
 
@@ -459,7 +478,9 @@ timeseries_ci(x, mean, lower, upper;
 
 The ribbon is passed to Plots.jl as the pair
 $(\text{mean} - \text{lower}, \text{upper} - \text{mean})$, which is the form expected by
-the `ribbon` attribute. When `x` is empty or `nothing`, integer indices are used. The
+the `ribbon` attribute. Inputs are validated for non-empty equal lengths and interval
+ordering ($\text{lower} \le \text{mean} \le \text{upper}$ on finite entries); non-finite
+entries render as gaps. When `x` is empty or `nothing`, integer indices are used. The
 function is agnostic about the origin of the interval; it is suitable for posterior credible
 intervals, bootstrap confidence bands, or predictive envelopes [@Gelman2013].
 
@@ -467,8 +488,8 @@ intervals, bootstrap confidence bands, or predictive envelopes [@Gelman2013].
 
 `save_plot(p, path; fmt = nothing, dpi = 150)` accepts either a `Plots.Plot` or a
 `LeafletMap`. For a map it delegates to `save_html`; for a figure it creates the parent
-directory if needed, appends a format extension when `fmt` is supplied and the path
-does not already end with it, and calls `Plots.savefig`. `save_plots` iterates over a
+directory if needed, replaces any existing known graphics extension (or appends `fmt`
+when absent), and calls `Plots.savefig`. `save_plots` iterates over a
 `NamedTuple`, `Dict`, or nested container, saving each plot with an optional filename
 prefix and choosing `.html` for maps and the requested raster format for figures. This
 is the mechanism used by the demonstration script to write the complete figure set in
@@ -487,9 +508,14 @@ embeds:
 - typography and layout for a header, map panel, legend, and controls;
 - the Leaflet CSS and JavaScript includes, loaded from a public CDN;
 - Chart.js for interactive metric panels, also CDN-loaded;
-- a GeoJSON `FeatureCollection` of the transformed polygons, with per-feature
-  properties for values, identifiers, and tooltips;
-- the palette and value limits as JavaScript constants;
+- a GeoJSON `FeatureCollection` of the transformed polygons serialized via an RFC 8259
+  JSON writer (converting non-finite values to `null` and escaping HTML-unsafe
+  sequences inside `<script>` blocks), with per-feature properties for values,
+  identifiers, and tooltips;
+- deterministic map container identifiers derived from a 64-bit FNV-1a digest of the
+  map metadata;
+- HTML-escaped titles, labels, and popup text, a metric scale control on geographic
+  maps, and a "No data" legend swatch whenever non-finite values are present;
 - event handlers for hover, click, layer toggles, and the legend.
 
 The HTML is a single file in the sense that all project-specific data, styles, and
@@ -555,6 +581,14 @@ cells receive emphasized borders, popups report density and bottleneck status, a
 floating statistics panel summarizes the field. A toggle filters the display to pinch
 points. The function validates that the density vector length matches the number of
 mesh units and raises a `DimensionMismatch` otherwise.
+
+`leaflet_hydrodynamic_dashboard` renders multi-variable, multi-depth hydrographic
+fields (`temperature`, `salinity`, `N2`, `kappa_v`, `nu_v`) with an interactive variable
+selector and depth slider, serving as the interactive target for
+`plot_hydrodynamic_stratification` and `plot_hydrodynamic_diffusion`.
+`leaflet_particle_tracks` renders Lagrangian particle or individual movement
+trajectories (from either coordinate vectors or unit-index matrices) with optional
+start/end markers and background domain meshes.
 
 # Worked example
 
@@ -727,14 +761,17 @@ cannot drift apart. The `mode` keyword makes the choice a rendering detail rathe
 an API boundary.
 
 Several limitations are worth stating. The interactive documents depend on CDN-hosted
-JavaScript, so they are not offline artifacts. The power iteration for residence
-distributions uses a fixed iteration count rather than a residual-based stopping rule.
-The Matérn surface is a smoother, not a probabilistic kriging predictor; it does not
-return a conditional variance, and its length scale is heuristic rather than
-likelihood-optimized. The colour mapper clips out-of-range values for display. The
-hydrodynamic functions assume dense unit-by-depth matrices and do not handle ragged
-profiles or missing depth levels natively. Each of these is a candidate for extension,
-and each is documented rather than hidden behind a fallback.
+JavaScript, so they are not offline artifacts. Leaflet renders geographic coordinates in
+Web Mercator, which is conformal but inflates polygon area by $\sec^2 \phi$ (about
+$2\times$ at $45^\circ$ latitude); static geographic maps correct the local aspect ratio
+by $1 / \cos(\bar{\phi})$ but are likewise not equal-area projections unless the input
+geometries are projected beforehand. The Matérn surface is a smoother, not a
+probabilistic kriging predictor; it does not return a conditional variance, and its
+default length scale is heuristic rather than likelihood-optimized (though callers can
+override it via `length_scale`). The colour mapper clips out-of-range values for
+display. The hydrodynamic functions assume dense unit-by-depth matrices and do not
+handle ragged profiles natively. Each of these is a candidate for extension, and each is
+documented rather than hidden behind a fallback.
 
 # Conclusion
 

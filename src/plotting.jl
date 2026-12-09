@@ -13,47 +13,45 @@ time series credible interval ribbons.
 
 # Canonical polygon decomposition and centroid extraction routines are provided by Tethys
 
-"""
-    _get_cscheme(cmap)
+# Color scheme resolution (_get_cscheme, _map_color_from_range) and Markov stationary
+# distribution (_stationary_distribution) are shared with leaflet.jl.
 
-Resolves a `ColorSchemes.ColorScheme` object from a `Symbol`, `ColorScheme`, or
-fallback.
 """
-function _get_cscheme(cmap)
-    if cmap isa ColorSchemes.ColorScheme
-        return cmap
-    elseif cmap isa Symbol
-        try
-            return get(ColorSchemes, cmap, ColorSchemes.viridis)
-        catch
-            return ColorSchemes.viridis
+    _resolve_static_aspect_ratio(ys; is_geo = nothing, au = nothing, aspect_ratio = nothing)
+
+Determines the plot aspect ratio for static spatial maps. When `aspect_ratio` is
+explicitly provided, it is returned unchanged. When geographic coordinates are
+declared (`is_geo = true` or WGS84 WKT metadata in `au`), returns `1 / cosd(mean_lat)`
+so east-west and north-south physical distances match at the domain's mean latitude.
+Otherwise defaults to `:equal`.
+"""
+function _resolve_static_aspect_ratio(
+    ys::AbstractVector{<:Real};
+    is_geo::Union{Nothing, Bool} = nothing,
+    au = nothing,
+    aspect_ratio = nothing
+)
+    if !isnothing(aspect_ratio)
+        return aspect_ratio
+    end
+    geo_flag = if !isnothing(is_geo)
+        is_geo
+    elseif !isnothing(au)
+        wkt = extract_wkt(au)
+        !isnothing(wkt) && is_wgs84_wkt(wkt)
+    else
+        false
+    end
+    if geo_flag
+        finite_ys = Float64[y for y in ys if isfinite(y)]
+        if !isempty(finite_ys)
+            c = cosd(mean(finite_ys))
+            if c > 1e-3
+                return 1.0 / c
+            end
         end
-    else
-        return ColorSchemes.viridis
     end
-end
-
-"""
-    _map_color_from_range(cscheme, v, vmin, vmax)
-
-Linearly maps a scalar value `v` in `[vmin, vmax]` to an RGB color from `cscheme`.
-Returns light gray for `NaN` values without using clamp truncation.
-"""
-function _map_color_from_range(cscheme, v, vmin, vmax)
-    if isnan(v)
-        return RGB(0.9, 0.9, 0.9)
-    end
-    denom = vmax - vmin
-    t = if abs(denom) <= 1e-12
-        0.5
-    elseif v < vmin
-        0.0
-    elseif v > vmax
-        1.0
-    else
-        (v - vmin) / denom
-    end
-    return get(cscheme, t)
+    return :equal
 end
 
 """
@@ -90,6 +88,246 @@ end
 
 Internal rendering function generating a static polygon choropleth figure using Plots.jl.
 """
+function _nice_scale_length(target::Real)::Float64
+    t = Float64(target)
+    if !isfinite(t) || t <= 0.0
+        return 1.0
+    end
+    exp10 = floor(log10(t))
+    base = 10.0^exp10
+    frac = t / base
+    nice = if frac < 1.5
+        1.0
+    elseif frac < 3.5
+        2.0
+    elseif frac < 7.5
+        5.0
+    else
+        10.0
+    end
+    return nice * base
+end
+
+"""
+    add_scale_bar!(p::Plots.Plot; is_geo::Bool = false, units::String = "",
+                   position::Symbol = :bottomleft, fraction::Real = 0.2,
+                   color = :black, fontsize::Int = 9)
+
+Draws a cartographic scale bar in a corner of an existing static `Plots.Plot`.
+When `is_geo = true`, horizontal degrees are converted to kilometres at the plot's
+mean latitude (`111.32 * cosd(mean_lat)` km per degree).
+"""
+function add_scale_bar!(
+    p::Plots.Plot;
+    is_geo::Bool = false,
+    units::String = "",
+    position::Symbol = :bottomleft,
+    fraction::Real = 0.2,
+    color = :black,
+    fontsize::Int = 9
+)
+    if !(position in (:bottomleft, :bottomright, :topleft, :topright))
+        throw(ArgumentError(
+            "position must be :bottomleft, :bottomright, :topleft, or :topright; got $(repr(position))."
+        ))
+    end
+    if !(0.02 <= fraction <= 0.6)
+        throw(ArgumentError("fraction must lie in [0.02, 0.6], got $fraction."))
+    end
+
+    xl = Plots.xlims(p)
+    yl = Plots.ylims(p)
+    dx = Float64(xl[2] - xl[1])
+    dy = Float64(yl[2] - yl[1])
+    if dx <= 0.0 || dy <= 0.0
+        return p
+    end
+
+    if is_geo
+        mean_lat = 0.5 * (Float64(yl[1]) + Float64(yl[2]))
+        km_per_deg = max(111.32 * cosd(mean_lat), 1e-6)
+        target_km = dx * Float64(fraction) * km_per_deg
+        if target_km < 1.0
+            nice_m = _nice_scale_length(target_km * 1000.0)
+            bar_dx = (nice_m / 1000.0) / km_per_deg
+            lbl = "$(round(Int, nice_m)) m"
+        else
+            nice_km = _nice_scale_length(target_km)
+            bar_dx = nice_km / km_per_deg
+            lbl = nice_km >= 1.0 && isinteger(nice_km) ? "$(Int(nice_km)) km" : "$(_format_scalar(nice_km)) km"
+        end
+    else
+        nice_len = _nice_scale_length(dx * Float64(fraction))
+        bar_dx = nice_len
+        num_str = isinteger(nice_len) && abs(nice_len) < 1e6 ? string(Int(nice_len)) : _format_scalar(nice_len)
+        lbl = isempty(units) ? num_str : "$num_str $units"
+    end
+
+    pad_x = 0.05 * dx
+    pad_y = 0.06 * dy
+    tick_h = 0.015 * dy
+
+    x0 = (position == :bottomleft || position == :topleft) ?
+        Float64(xl[1]) + pad_x : Float64(xl[2]) - pad_x - bar_dx
+    x1 = x0 + bar_dx
+    y0 = (position == :bottomleft || position == :bottomright) ?
+        Float64(yl[1]) + pad_y : Float64(yl[2]) - pad_y - 2.0 * tick_h
+
+    Plots.plot!(p, [x0, x1], [y0, y0]; color = color, lw = 2.2, label = nothing)
+    Plots.plot!(p, [x0, x0], [y0 - tick_h, y0 + tick_h]; color = color, lw = 1.4, label = nothing)
+    Plots.plot!(p, [x1, x1], [y0 - tick_h, y0 + tick_h]; color = color, lw = 1.4, label = nothing)
+    Plots.annotate!(
+        p, 0.5 * (x0 + x1), y0 + 2.2 * tick_h,
+        Plots.text(lbl, fontsize, color, :center)
+    )
+    return p
+end
+
+"""
+    add_north_arrow!(p::Plots.Plot; position::Symbol = :topright,
+                     color = :black, fontsize::Int = 10)
+
+Draws a proportional north arrow and `"N"` indicator in a corner of an existing
+static `Plots.Plot`.
+"""
+function add_north_arrow!(
+    p::Plots.Plot;
+    position::Symbol = :topright,
+    color = :black,
+    fontsize::Int = 10
+)
+    if !(position in (:bottomleft, :bottomright, :topleft, :topright))
+        throw(ArgumentError(
+            "position must be :bottomleft, :bottomright, :topleft, or :topright; got $(repr(position))."
+        ))
+    end
+    xl = Plots.xlims(p)
+    yl = Plots.ylims(p)
+    dx = Float64(xl[2] - xl[1])
+    dy = Float64(yl[2] - yl[1])
+    if dx <= 0.0 || dy <= 0.0
+        return p
+    end
+
+    pad_x = 0.07 * dx
+    pad_y = 0.08 * dy
+    ah = 0.08 * dy
+    aw = 0.022 * dx
+
+    cx = (position == :topright || position == :bottomright) ?
+        Float64(xl[2]) - pad_x : Float64(xl[1]) + pad_x
+    cy_base = (position == :topright || position == :topleft) ?
+        Float64(yl[2]) - pad_y - ah : Float64(yl[1]) + pad_y
+
+    xs_poly = [cx, cx + aw, cx, cx - aw, cx]
+    ys_poly = [cy_base + ah, cy_base, cy_base + 0.25 * ah, cy_base, cy_base + ah]
+    Plots.plot!(
+        p, xs_poly, ys_poly;
+        seriestype = :shape,
+        fillcolor = color,
+        linecolor = color,
+        lw = 0.8,
+        label = nothing
+    )
+    Plots.annotate!(
+        p, cx, cy_base + ah + 0.03 * dy,
+        Plots.text("N", fontsize, color, :center)
+    )
+    return p
+end
+
+"""
+    _choropleth_categorical_impl(polygons, values; cmap = :tab10, levels = nothing,
+                                 title = "", border_color = :black, lw = 0.4,
+                                 closed = true, is_geo = nothing, au = nothing,
+                                 aspect_ratio = nothing, show_scale_bar = false,
+                                 show_north_arrow = false, theme_kwargs = NamedTuple(),
+                                 kwargs...)
+
+Internal rendering function generating a static categorical choropleth with a discrete
+legend using Plots.jl.
+"""
+function _choropleth_categorical_impl(
+    polygons,
+    values;
+    cmap = :tab10,
+    levels = nothing,
+    title::String = "",
+    border_color = :black,
+    lw::Real = 0.4,
+    closed::Bool = true,
+    is_geo::Union{Nothing, Bool} = nothing,
+    au = nothing,
+    aspect_ratio = nothing,
+    show_scale_bar::Bool = false,
+    show_north_arrow::Bool = false,
+    theme_kwargs = NamedTuple(),
+    kwargs...
+)
+    n = length(polygons)
+    @assert length(values) == n "length(values) ($(length(values))) must equal length(polygons) ($n)"
+
+    cat_info = _prepare_categorical_field(values, cmap; levels = levels)
+
+    all_ys = Float64[]
+    for poly in polygons, pt in poly
+        if length(pt) >= 2 && isfinite(pt[2])
+            push!(all_ys, Float64(pt[2]))
+        end
+    end
+    eff_aspect = _resolve_static_aspect_ratio(
+        all_ys; is_geo = is_geo, au = au, aspect_ratio = aspect_ratio
+    )
+
+    p = Plots.plot(
+        aspect_ratio = eff_aspect,
+        title = title,
+        legend = :outertopright;
+        theme_kwargs...,
+        kwargs...
+    )
+
+    labeled = Set{String}()
+    missing_labeled = false
+
+    for (i, poly) in enumerate(polygons)
+        length(poly) < 3 && continue
+        xs, ys = poly_xy(poly)
+        if closed && !isempty(xs) && (xs[1], ys[1]) != (xs[end], ys[end])
+            push!(xs, xs[1])
+            push!(ys, ys[1])
+        end
+        isempty(xs) && continue
+
+        cat_val = cat_info.cats[i]
+        if isnothing(cat_val)
+            lbl = missing_labeled ? nothing : "No data"
+            missing_labeled = true
+            fillcolor = RGB(0.9, 0.9, 0.9)
+        else
+            lbl = (cat_val in labeled) ? nothing : cat_val
+            push!(labeled, cat_val)
+            fillcolor = cat_info.level_rgb[cat_val]
+        end
+
+        Plots.plot!(
+            p, xs, ys,
+            seriestype = :shape,
+            fillcolor = fillcolor,
+            linecolor = border_color,
+            lw = lw,
+            alpha = 0.95,
+            label = lbl
+        )
+    end
+
+    geo_flag = is_geo === true || (!isnothing(au) && is_wgs84_wkt(extract_wkt(au)))
+    show_scale_bar && add_scale_bar!(p; is_geo = geo_flag)
+    show_north_arrow && add_north_arrow!(p)
+
+    return p
+end
+
 function _choropleth_impl(
     polygons,
     values;
@@ -98,25 +336,105 @@ function _choropleth_impl(
     vmax = nothing,
     clims = nothing,
     center_zero::Bool = false,
+    scale::Symbol = :linear,
+    categorical::Bool = false,
+    levels = nothing,
+    values_sd = nothing,
+    uncertainty_mode::Symbol = :alpha,
     show_colorbar::Bool = true,
     title::String = "",
     border_color = :black,
     border_alpha::Real = 0.6,
     lw::Real = 0.4,
     closed::Bool = true,
+    is_geo::Union{Nothing, Bool} = nothing,
+    au = nothing,
+    aspect_ratio = nothing,
+    show_scale_bar::Bool = false,
+    show_north_arrow::Bool = false,
     theme_kwargs = NamedTuple(),
     colorbar_label::Union{Nothing, String} = nothing,
     kwargs...
 )
+    if _is_categorical_values(values, categorical)
+        return _choropleth_categorical_impl(
+            polygons, values;
+            cmap = cmap,
+            levels = levels,
+            title = title,
+            border_color = border_color,
+            lw = lw,
+            closed = closed,
+            is_geo = is_geo,
+            au = au,
+            aspect_ratio = aspect_ratio,
+            show_scale_bar = show_scale_bar,
+            show_north_arrow = show_north_arrow,
+            theme_kwargs = theme_kwargs,
+            kwargs...
+        )
+    end
+
     n = length(polygons)
     @assert length(values) == n "length(values) ($(length(values))) must equal length(polygons) ($n)"
 
-    vals = collect(Float64, values)
-    mask = .!isnan.(vals)
+    if !(uncertainty_mode in (:alpha, :side_by_side))
+        throw(ArgumentError(
+            "uncertainty_mode must be :alpha or :side_by_side, got $(repr(uncertainty_mode))."
+        ))
+    end
+
+    if !isnothing(values_sd) && uncertainty_mode == :side_by_side
+        _prepare_uncertainty_alphas(values_sd, n)
+        p_main = _choropleth_impl(
+            polygons, values;
+            cmap = cmap, vmin = vmin, vmax = vmax, clims = clims,
+            center_zero = center_zero, scale = scale,
+            show_colorbar = show_colorbar,
+            title = isempty(title) ? "Estimate" : title,
+            border_color = border_color, border_alpha = border_alpha,
+            lw = lw, closed = closed, is_geo = is_geo, au = au,
+            aspect_ratio = aspect_ratio, show_scale_bar = show_scale_bar,
+            show_north_arrow = show_north_arrow, theme_kwargs = theme_kwargs,
+            colorbar_label = colorbar_label, kwargs...
+        )
+        p_sd = _choropleth_impl(
+            polygons, values_sd;
+            cmap = :YlOrRd, clims = :extrema,
+            show_colorbar = show_colorbar,
+            title = "Uncertainty (SD)",
+            border_color = border_color, border_alpha = border_alpha,
+            lw = lw, closed = closed, is_geo = is_geo, au = au,
+            aspect_ratio = aspect_ratio, theme_kwargs = theme_kwargs,
+            colorbar_label = "SD", kwargs...
+        )
+        return Plots.plot(p_main, p_sd; layout = (1, 2), size = (1200, 500))
+    end
+
+    field = _prepare_continuous_field(
+        values; clims = clims, vmin = vmin, vmax = vmax,
+        center_zero = center_zero, scale = scale
+    )
+    work_vals = field.work_vals
+    mask = field.mask
+    vmin_w, vmax_w = field.vmin, field.vmax
+
+    sd_info = _prepare_uncertainty_alphas(values_sd, n; min_alpha = 0.25, max_alpha = 0.95)
+
+    all_ys = Float64[]
+    for poly in polygons, pt in poly
+        if length(pt) >= 2 && isfinite(pt[2])
+            push!(all_ys, Float64(pt[2]))
+        end
+    end
+    eff_aspect = _resolve_static_aspect_ratio(
+        all_ys; is_geo = is_geo, au = au, aspect_ratio = aspect_ratio
+    )
+    geo_flag = is_geo === true || (!isnothing(au) && is_wgs84_wkt(extract_wkt(au)))
 
     if !any(mask)
         p = Plots.plot(
-            aspect_ratio = :equal,
+            aspect_ratio = eff_aspect,
             title = title,
             legend = false;
             theme_kwargs...,
@@ -143,30 +461,17 @@ function _choropleth_impl(
                 )
             end
         end
+        show_scale_bar && add_scale_bar!(p; is_geo = geo_flag)
+        show_north_arrow && add_north_arrow!(p)
         return p
     end
 
-    cs_sym = center_zero ? :RdBu : (cmap isa Symbol ? cmap : :viridis)
-    cs = _get_cscheme(cs_sym)
-    vvals = vals[mask]
-    if clims !== nothing
-        vmin = clims[1]
-        vmax = clims[2]
-    end
-    if vmin === nothing
-        vmin = length(vvals) > 1 ? quantile(vvals, 0.02) : minimum(vvals)
-    end
-    if vmax === nothing
-        vmax = length(vvals) > 1 ? quantile(vvals, 0.98) : maximum(vvals)
-    end
-
-    if center_zero
-        limit = max(abs(vmin), abs(vmax))
-        vmin, vmax = -limit, limit
-    end
+    effective_cmap = (center_zero && cmap === :viridis) ? :RdBu : cmap
+    cs = _get_cscheme(effective_cmap)
+    cb_grad = Plots.cgrad(cs.colors)
 
     p = Plots.plot(
-        aspect_ratio = :equal,
+        aspect_ratio = eff_aspect,
         title = title,
         legend = false;
         theme_kwargs...,
@@ -184,35 +489,44 @@ function _choropleth_impl(
         end
         if !isempty(xs)
             fillcolor = mask[i] ?
-                _map_color_from_range(cs, vals[i], vmin, vmax) :
+                _map_color_from_range(cs, work_vals[i], vmin_w, vmax_w) :
                 RGB(0.9, 0.9, 0.9)
+            fill_a = mask[i] ? sd_info.alphas[i] : 0.95
             Plots.plot!(
                 p, xs, ys,
                 seriestype = :shape,
                 fillcolor = fillcolor,
                 linecolor = border_color,
                 lw = lw,
-                alpha = 0.95,
+                fillalpha = fill_a,
                 label = nothing
             )
         end
     end
 
-    if show_colorbar && abs(vmax - vmin) > 1e-12
+    if show_colorbar && abs(vmax_w - vmin_w) > 1e-12
         Plots.scatter!(
             p, [NaN], [NaN],
-            zcolor = [vmin],
-            clims = (vmin, vmax),
+            zcolor = [vmin_w],
+            clims = (vmin_w, vmax_w),
             markersize = 0,
             markeralpha = 0,
-            c = cs_sym,
+            c = cb_grad,
             colorbar = true,
             label = nothing
         )
-        if colorbar_label !== nothing
-            Plots.plot!(p, colorbar_title = colorbar_label)
+        eff_cb_lbl = if scale == :log10
+            isnothing(colorbar_label) ? "log10(value)" : "log10($colorbar_label)"
+        else
+            colorbar_label
+        end
+        if eff_cb_lbl !== nothing
+            Plots.plot!(p, colorbar_title = eff_cb_lbl)
         end
     end
+
+    show_scale_bar && add_scale_bar!(p; is_geo = geo_flag)
+    show_north_arrow && add_north_arrow!(p)
 
     return p
 end
@@ -242,7 +556,7 @@ and interactive Leaflet HTML dashboard generation via `mode=:leaflet`.
 """
 function choropleth(
     polygons::AbstractVector{<:AbstractVector},
-    values::AbstractVector{<:Real};
+    values::AbstractVector;
     mode::Symbol = :plots,
     kwargs...
 )
@@ -282,6 +596,7 @@ function plot_spatial_surface(
     values::AbstractVector{<:Real};
     grid_res::Int = 150,
     ext_factor::Real = 0.05,
+    length_scale::Union{Real, Nothing} = nothing,
     cmap = :viridis,
     show_points::Bool = true,
     show_contours::Bool = false,
@@ -292,6 +607,8 @@ function plot_spatial_surface(
     point_size::Real = 2.5,
     point_alpha::Real = 0.6,
     clims = nothing,
+    is_geo::Union{Nothing, Bool} = nothing,
+    aspect_ratio = nothing,
     theme_kwargs = NamedTuple(),
     kwargs...
 )
@@ -299,27 +616,34 @@ function plot_spatial_surface(
     v_vec = vec(collect(Float64, values))
 
     recon = reconstruct_spatial_surface(
-        c_mat, v_vec; grid_res = grid_res, ext_factor = ext_factor
+        c_mat, v_vec;
+        grid_res = grid_res,
+        ext_factor = ext_factor,
+        length_scale = length_scale
     )
     grid_x, grid_y, Z = recon.grid_x, recon.grid_y, recon.surface
 
     c_limits = if !isnothing(clims)
         clims
     else
-        valid_z = filter(!isnan, Z)
+        valid_z = filter(isfinite, Z)
         !isempty(valid_z) ? (minimum(valid_z), maximum(valid_z)) : (0.0, 1.0)
     end
 
-    cs_sym = cmap isa Symbol ? cmap : :viridis
+    cs = _get_cscheme(cmap)
+    cb_grad = Plots.cgrad(cs.colors)
+    eff_aspect = _resolve_static_aspect_ratio(
+        grid_y; is_geo = is_geo, aspect_ratio = aspect_ratio
+    )
 
     p = Plots.heatmap(
         grid_x, grid_y, Z';
-        c = cs_sym,
+        c = cb_grad,
         clims = c_limits,
         title = title,
         xlabel = "Coordinate X",
         ylabel = "Coordinate Y",
-        aspect_ratio = :equal,
+        aspect_ratio = eff_aspect,
         colorbar = true,
         colorbar_title = colorbar_title,
         theme_kwargs...,
@@ -841,7 +1165,7 @@ function plot_hexagonal_field(
     values::AbstractVector{<:Real},
     au;
     mode::Symbol = :plots,
-    cmap::Symbol = :viridis,
+    cmap = :viridis,
     title::String = "Hexagonal Spatial Field",
     colorbar_label::Union{Nothing, String} = nothing,
     clims = nothing,
@@ -858,16 +1182,21 @@ function plot_hexagonal_field(
     end
 
     if mode == :leaflet || mode == :html
+        cb_lbl = isnothing(colorbar_label) ? "Value" : colorbar_label
         return leaflet_choropleth(
             polys, values;
+            au = au,
             cmap = cmap,
             title = title,
+            colorbar_label = cb_lbl,
             clims = clims,
+            center_zero = center_zero,
             kwargs...
         )
     else
         return _choropleth_impl(
             polys, values;
+            au = au,
             cmap = cmap,
             title = title,
             colorbar_label = colorbar_label,
@@ -891,7 +1220,7 @@ function plot_hsi_choropleth(
     au;
     mode::Symbol = :plots,
     title::String = "Habitat Suitability Index (HSI)",
-    cmap::Symbol = :viridis,
+    cmap = :viridis,
     show_centroids::Bool = false,
     show_hull::Bool = true,
     show_colorbar::Bool = true,
@@ -918,6 +1247,7 @@ function plot_hsi_choropleth(
         colorbar_label = "HSI",
         border_color = border_color,
         lw = lw,
+        au = au,
         kwargs...
     )
 
@@ -957,7 +1287,7 @@ function plot_diffusion_map(
     au;
     mode::Symbol = :plots,
     title::String = "Spatial Diffusion / Dispersal Field",
-    cmap::Symbol = :plasma,
+    cmap = :plasma,
     show_colorbar::Bool = true,
     border_color = :gray,
     lw::Real = 0.4,
@@ -983,6 +1313,7 @@ function plot_diffusion_map(
         colorbar_label = "Diffusion (D)",
         border_color = border_color,
         lw = lw,
+        au = au,
         kwargs...
     )
 end
@@ -999,7 +1330,7 @@ function plot_residence_time_map(
     au;
     mode::Symbol = :plots,
     title::String = "Stationary Residence Distribution (π)",
-    cmap::Symbol = :inferno,
+    cmap = :inferno,
     show_colorbar::Bool = true,
     kwargs...
 )
@@ -1011,14 +1342,7 @@ function plot_residence_time_map(
             kwargs...
         )
     end
-    S = size(Gamma, 1)
-    pi_vec = fill(1.0 / S, S)
-    for _ in 1:250
-        pi_next = vec(pi_vec' * Gamma)
-        s_sum = sum(pi_next)
-        s_sum > 1e-12 && (pi_next ./= s_sum)
-        pi_vec = pi_next
-    end
+    pi_vec = _stationary_distribution(Gamma)
 
     polys = extract_polygons(au)
     return _choropleth_impl(
@@ -1027,6 +1351,7 @@ function plot_residence_time_map(
         cmap = cmap,
         show_colorbar = show_colorbar,
         colorbar_label = "Stationary π",
+        au = au,
         kwargs...
     )
 end
@@ -1038,8 +1363,10 @@ end
                           title="Advection Drift & Velocity Field",
                           min_speed_quantile=0.05, kwargs...)
 
-Generates a spatial vector field (quiver plot) depicting the magnitude and
-direction of directed movement or advective drift across spatial units.
+Generates a spatial vector field (quiver plot) depicting directed movement across
+spatial units. When `hsi` is provided, vectors represent one-sided uphill habitat
+gradient-ascent drift (vanishing at local suitability maxima). When `Gamma` is
+provided, vectors represent the expected one-step Markov displacement across units.
 """
 function plot_advection_arrows(
     au;
@@ -1051,7 +1378,7 @@ function plot_advection_arrows(
     arrow_scale::Real = 1.0,
     arrow_color = :white,
     background::Symbol = :hsi,
-    cmap::Symbol = :viridis,
+    cmap = :viridis,
     title::String = "Advection Drift & Velocity Field",
     min_speed_quantile::Real = 0.05,
     kwargs...
@@ -1315,7 +1642,12 @@ function plot_hydrodynamic_stratification(
     kwargs...
 )
     if mode == :leaflet || mode == :html
-        return leaflet_hydrodynamic_dashboard(hydro_data, au; title = title, kwargs...)
+        return leaflet_hydrodynamic_dashboard(
+            hydro_data, au;
+            depth_level = depth_level,
+            title = title,
+            kwargs...
+        )
     end
 
     z_coords = hasproperty(hydro_data, :depth_levels) ?
@@ -1400,7 +1732,12 @@ function plot_hydrodynamic_diffusion(
     kwargs...
 )
     if mode == :leaflet || mode == :html
-        return leaflet_hydrodynamic_dashboard(hydro_data, au; title = title, kwargs...)
+        return leaflet_hydrodynamic_dashboard(
+            hydro_data, au;
+            depth_level = depth_level,
+            title = title,
+            kwargs...
+        )
     end
 
     z_coords = hasproperty(hydro_data, :depth_levels) ?
@@ -1502,6 +1839,7 @@ function plot_hydrodynamic_section(
     lats = [Float64(c[2]) for c in cents]
 
     eff_coord = !isnothing(along) ? ((along == :lon || along == :longitude) ? :lat : :lon) : coordinate
+    varying_coord = eff_coord == :lon ? :lat : :lon
     fixed = eff_coord == :lon ? lons : lats
     varying = eff_coord == :lon ? lats : lons
     along_label = eff_coord == :lon ? "Latitude (°N)" : "Longitude (°E)"
@@ -1523,7 +1861,7 @@ function plot_hydrodynamic_section(
 
     perm = sortperm(varying[matched_idx])
     matched_idx = matched_idx[perm]
-    x_coords = varying[matched_idx]
+    raw_x = varying[matched_idx]
 
     field_mat = getproperty(hydro_data, var)
 
@@ -1539,14 +1877,80 @@ function plot_hydrodynamic_section(
         [0.0, 50.0, 100.0, 200.0]
     end
     n_z = length(z_coords_vec)
-    n_stn = length(matched_idx)
 
-    sec_data = Matrix{Float64}(undef, n_stn, n_z)
+    if ndims(field_mat) >= 2 && size(field_mat, 2) != n_z
+        throw(DimensionMismatch(
+            "Length of z_coords ($n_z) does not match depth dimension of $(var) ($(size(field_mat, 2)))."
+        ))
+    end
+    if size(field_mat, 1) < maximum(matched_idx)
+        throw(DimensionMismatch(
+            "Spatial dimension of $(var) ($(size(field_mat, 1))) is smaller than matched station index ($(maximum(matched_idx)))."
+        ))
+    end
 
-    for (si, s_idx) in enumerate(matched_idx)
-        for (zi, _) in enumerate(z_coords_vec)
-            val = ndims(field_mat) >= 2 ? field_mat[s_idx, zi] : field_mat[s_idx]
-            sec_data[si, zi] = val
+    # Normalize negative elevation convention (e.g. Oceananigans z <= 0) to positive downward depth
+    finite_z = filter(isfinite, z_coords_vec)
+    if !isempty(finite_z) && all(z -> z <= 0.0, finite_z)
+        z_coords_vec = abs.(z_coords_vec)
+    end
+    z_perm = sortperm(z_coords_vec)
+    z_coords_vec = z_coords_vec[z_perm]
+
+    seafloor_raw = if hasproperty(hydro_data, :seafloor)
+        Float64.(hydro_data.seafloor[matched_idx])
+    elseif hasproperty(hydro_data, :depths)
+        Float64.(hydro_data.depths[matched_idx])
+    else
+        nothing
+    end
+    if !isnothing(seafloor_raw)
+        finite_sf = filter(isfinite, seafloor_raw)
+        if !isempty(finite_sf) && all(z -> z <= 0.0, finite_sf)
+            seafloor_raw = abs.(seafloor_raw)
+        end
+    end
+
+    # Aggregate stations sharing duplicate varying coordinates so heatmap x_coords are strictly increasing
+    groups = Vector{Vector{Int}}()
+    x_coords = Float64[]
+    for (pos, xv) in enumerate(raw_x)
+        if isempty(x_coords) || abs(xv - x_coords[end]) > 1e-9
+            push!(x_coords, xv)
+            push!(groups, [pos])
+        else
+            push!(groups[end], pos)
+        end
+    end
+
+    n_stn = length(x_coords)
+    sec_data = fill(NaN, n_stn, n_z)
+    seafloor_vals = isnothing(seafloor_raw) ? nothing : fill(NaN, n_stn)
+
+    for (si, grp) in enumerate(groups)
+        if !isnothing(seafloor_vals)
+            sf_fin = [seafloor_raw[g] for g in grp if isfinite(seafloor_raw[g])]
+            if !isempty(sf_fin)
+                seafloor_vals[si] = Statistics.mean(sf_fin)
+            end
+        end
+        for zi in 1:n_z
+            orig_zi = z_perm[zi]
+            # Mask sub-seafloor cells so bedrock is excluded from the water-column heatmap
+            if !isnothing(seafloor_vals) && isfinite(seafloor_vals[si]) &&
+               z_coords_vec[zi] > seafloor_vals[si]
+                sec_data[si, zi] = NaN
+                continue
+            end
+            vals_grp = Float64[]
+            for g in grp
+                s_idx = matched_idx[g]
+                val = ndims(field_mat) >= 2 ? Float64(field_mat[s_idx, orig_zi]) : Float64(field_mat[s_idx])
+                if isfinite(val)
+                    push!(vals_grp, val)
+                end
+            end
+            sec_data[si, zi] = isempty(vals_grp) ? NaN : Statistics.mean(vals_grp)
         end
     end
 
@@ -1563,7 +1967,7 @@ function plot_hydrodynamic_section(
     end
 
     fig_title = !isnothing(title) ? title :
-        "Vertical Transect: $var along $(eff_coord)=$(round(target_val, digits=2))"
+        "Vertical Transect: $var along $(varying_coord) at $(eff_coord)=$(round(target_val, digits=2))"
 
     p = Plots.heatmap(
         x_coords, z_coords_vec, sec_data';
@@ -1577,14 +1981,6 @@ function plot_hydrodynamic_section(
         size = (900, 480),
         kwargs...
     )
-
-    seafloor_vals = if hasproperty(hydro_data, :seafloor)
-        Float64.(hydro_data.seafloor[matched_idx])
-    elseif hasproperty(hydro_data, :depths)
-        Float64.(hydro_data.depths[matched_idx])
-    else
-        nothing
-    end
 
     if !isnothing(seafloor_vals)
         Plots.plot!(
@@ -1608,6 +2004,8 @@ end
 
 Plots a timeseries or 1D effect with a shaded credible/confidence interval ribbon.
 If `x` is empty or nothing, defaults to integer indices `1:length(mean)`.
+Validates equal lengths and interval ordering (`lower <= mean <= upper`) on all
+finite observations; non-finite entries are rendered as gaps.
 """
 function timeseries_ci(
     x,
@@ -1625,11 +2023,47 @@ function timeseries_ci(
     lowv = collect(Float64, lower)
     upv = collect(Float64, upper)
 
-    xvals = (isnothing(x) || isempty(x)) ? collect(1:length(meanv)) : x
+    n = length(meanv)
+    if n == 0
+        throw(ArgumentError("timeseries_ci requires non-empty input vectors."))
+    end
+    if length(lowv) != n || length(upv) != n
+        throw(DimensionMismatch(
+            "Length mismatch in timeseries_ci: length(mean)=$n, length(lower)=$(length(lowv)), length(upper)=$(length(upv))."
+        ))
+    end
+
+    xvals = (isnothing(x) || isempty(x)) ? collect(1:n) : x
+    if length(xvals) != n
+        throw(DimensionMismatch(
+            "Length mismatch in timeseries_ci: length(x)=$(length(xvals)) != length(mean)=$n."
+        ))
+    end
+
+    rib_low = Vector{Float64}(undef, n)
+    rib_up = Vector{Float64}(undef, n)
+    mean_clean = Vector{Float64}(undef, n)
+    for i in 1:n
+        m_i, l_i, u_i = meanv[i], lowv[i], upv[i]
+        if isfinite(m_i) && isfinite(l_i) && isfinite(u_i)
+            if l_i > m_i + 1e-12 || m_i > u_i + 1e-12
+                throw(ArgumentError(
+                    "Invalid interval ordering at index $i: lower=$l_i, mean=$m_i, upper=$u_i (expected lower <= mean <= upper)."
+                ))
+            end
+            mean_clean[i] = m_i
+            rib_low[i] = max(0.0, m_i - l_i)
+            rib_up[i] = max(0.0, u_i - m_i)
+        else
+            mean_clean[i] = NaN
+            rib_low[i] = NaN
+            rib_up[i] = NaN
+        end
+    end
 
     return Plots.plot(
-        xvals, meanv,
-        ribbon = (meanv .- lowv, upv .- meanv),
+        xvals, mean_clean,
+        ribbon = (rib_low, rib_up),
         color = color,
         lw = 2,
         fillalpha = 0.2,
@@ -1646,7 +2080,9 @@ end
     save_plot(p::Union{Plots.Plot, LeafletMap}, path::AbstractString; fmt=nothing, dpi::Integer=150)
 
 Saves plot `p` (either a `Plots.Plot` figure or an interactive `LeafletMap` HTML document)
-to file path `path`. Creates parent directories automatically if needed.
+to file path `path`. Creates parent directories automatically if needed. When `fmt` is
+specified and `path` already ends with a known graphics extension, that extension is
+replaced rather than appended.
 """
 function save_plot(
     p::Union{Plots.Plot, LeafletMap},
@@ -1664,11 +2100,15 @@ function save_plot(
         catch
         end
     end
-    out_path = path
+    out_path = String(path)
     if !isnothing(fmt)
         ext = "." * lowercase(string(lstrip(string(fmt), '.')))
-        if !endswith(lowercase(out_path), ext)
-            out_path = string(out_path, ext)
+        stem, cur_ext = splitext(out_path)
+        known_exts = (".png", ".pdf", ".svg", ".eps", ".ps", ".html", ".jpg", ".jpeg")
+        if lowercase(cur_ext) in known_exts
+            out_path = stem * ext
+        elseif !endswith(lowercase(out_path), ext)
+            out_path = out_path * ext
         end
     end
     Plots.savefig(p, out_path)
