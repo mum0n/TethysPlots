@@ -570,4 +570,71 @@ end
 
         @test_throws ArgumentError leaflet_particle_tracks(unit_mat)
     end
+
+    @testset "Bathymetry and Coastline Primitives" begin
+        lons = collect(-64.0:0.5:-62.0)
+        lats = collect(43.0:0.5:45.0)
+        elev = [-(100.0 + i + j) for i in 1:5, j in 1:5]
+        d_lon = Dimension(name = :lon, size = length(lons), coords = lons,
+                          units = "degrees_east")
+        d_lat = Dimension(name = :lat, size = length(lats), coords = lats,
+                          units = "degrees_north")
+        crs = CoordinateSystem(crs = "EPSG:4326")
+        ga = TethysArray(elev, (d_lon, d_lat), crs, Dict{String, Any}("units" => "m"))
+        ds = TethysDataset(
+            Dict("elevation" => ga),
+            Dict(:lon => TethysArray(lons; dims = [d_lon]),
+                 :lat => TethysArray(lats; dims = [d_lat])),
+            Dict(:lon => d_lon, :lat => d_lat);
+            crs = crs,
+        )
+
+        ring = (name = "island", code = :island,
+                lons = [0.0, 1.0, 1.0, 0.0, 0.0],
+                lats = [0.0, 0.0, 1.0, 1.0, 0.0])
+
+        @test plot_bathymetry(ds) isa Plots.Plot
+        @test plot_bathymetry(ds; hillshade = true, contours = true,
+                              coastline = [ring]) isa Plots.Plot
+        @test plot_coastline([ring]) isa Plots.Plot
+        @test plot_coastline([ring]; region = (-1.0, 2.0, -1.0, 2.0)) isa Plots.Plot
+        @test_throws ErrorException plot_coastline(NamedTuple[])
+        @test_throws ErrorException plot_bathymetry(lons, lats, fill(NaN, 5, 5))
+
+        shade = bathymetry_hillshade(elev)
+        @test size(shade) == size(elev)
+        @test all(v -> !isfinite(v) || (0.0 <= v <= 1.0), shade)
+    end
+
+    @testset "Habitat Suitability and Partial Effect" begin
+        lons = collect(-64.0:0.5:-62.0)
+        lats = collect(43.0:0.5:45.0)
+        suit = [0.1 + 0.02i + 0.01j for i in 1:5, j in 1:5]
+        @test plot_habitat_suitability(lons, lats, suit) isa Plots.Plot
+
+        captures = DataFrame(lon = [-63.5, -63.0], lat = [44.0, 44.5],
+                             count = [1, 4])
+        @test plot_habitat_suitability(lons, lats, suit; captures = captures) isa Plots.Plot
+
+        cube = cat(suit, suit .+ 0.1; dims = 3)
+        @test plot_habitat_suitability(lons, lats, cube; time_index = 2) isa Plots.Plot
+
+        d_lon = Dimension(name = :lon, size = length(lons), coords = lons)
+        d_lat = Dimension(name = :lat, size = length(lats), coords = lats)
+        crs = CoordinateSystem(crs = "EPSG:4326")
+        ds = TethysDataset(
+            Dict("suitability" => TethysArray(suit, (d_lon, d_lat), crs)),
+            Dict(:lon => TethysArray(lons; dims = [d_lon]),
+                 :lat => TethysArray(lats; dims = [d_lat])),
+            Dict(:lon => d_lon, :lat => d_lat);
+            crs = crs,
+        )
+        @test plot_habitat_suitability(ds) isa Plots.Plot
+        @test_throws ErrorException plot_habitat_suitability(ds; varname = "absent")
+
+        pe = plot_partial_effect(collect(1.0:5.0), [0.2, 0.4, 0.5, 0.45, 0.3];
+                                 ribbon = fill(0.05, 5))
+        @test pe isa Plots.Plot
+        @test_throws ErrorException plot_partial_effect([1.0, 2.0], [0.1])
+    end
 end

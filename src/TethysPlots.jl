@@ -25,6 +25,7 @@ using Tethys
 # Include modules
 include("leaflet.jl")
 include("plotting.jl")
+include("makie.jl")
 
 # Static plotting exports
 export choropleth,
@@ -55,7 +56,14 @@ export choropleth,
        extract_centroids,
        build_spatial_domain_grid,
        reconstruct_spatial_surface,
-       extract_graph_edges_and_degrees
+       extract_graph_edges_and_degrees,
+       plot_bathymetry,
+       plot_coastline,
+       bathymetry_hillshade,
+       plot_habitat_suitability,
+       plot_partial_effect,
+       makie_bathymetry,
+       makie_coastline
 
 # Interactive Leaflet exports
 export LeafletMap,

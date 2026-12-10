@@ -18,6 +18,12 @@ StatsBase = "2913bbd2-ae8a-5f71-8c99-4fb6c76f3a91"
 Tethys = "013929ef-fbce-4b30-8473-b78df773f4d1"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
+[weakdeps]
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+
+[extensions]
+TethysPlotsMakieExt = "Makie"
+
 [sources]
 Tethys = {path = "../Tethys"}
 
@@ -28,6 +34,7 @@ DataFrames = "1"
 Dates = "1"
 Graphs = "1"
 LinearAlgebra = "1"
+Makie = "0.20, 0.21, 0.22, 0.23, 0.24"
 Plots = "1"
 Printf = "1"
 SparseArrays = "1"

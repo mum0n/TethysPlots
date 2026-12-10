@@ -2166,3 +2166,396 @@ function save_plots(
     end
     return saved_paths
 end
+
+# =============================================================================
+# Section 8: Bathymetry and Coastline Primitives
+# =============================================================================
+
+"""
+    bathymetry_hillshade(elevation; azimuth = 315.0, altitude = 45.0) -> Matrix{Float64}
+
+Hillshade of an elevation grid in `(lon, lat)` order.
+
+The surface gradient is computed with central differences over finite cells;
+the shading is the standard illumination model
+
+```math
+I = \\sin\\alpha \\cos s + \\cos\\alpha \\sin s \\cos(A - a),
+```
+
+where \$s\$ is the surface slope, \$A\$ the surface aspect, \$a\$ the sun azimuth,
+and \$\\alpha\$ the sun altitude. Non-finite cells are ignored and returned as
+`NaN`. Values lie in \$[0, 1]\$, with 1 facing the light.
+"""
+function bathymetry_hillshade(
+    elevation::AbstractMatrix;
+    azimuth::Real = 315.0,
+    altitude::Real = 45.0,
+)
+    z = Float64.(elevation)
+    n_x, n_y = size(z)
+    shade = fill(NaN, size(z))
+    (n_x < 3 || n_y < 3) && return shade
+    az = deg2rad(azimuth)
+    alt = deg2rad(altitude)
+    for j in 2:(n_y - 1), i in 2:(n_x - 1)
+        z_ij = z[i, j]
+        neighbours = (z[i - 1, j], z[i + 1, j], z[i, j - 1], z[i, j + 1])
+        all(isfinite, neighbours) && isfinite(z_ij) || continue
+        dz_dx = (z[i + 1, j] - z[i - 1, j]) / 2
+        dz_dy = (z[i, j + 1] - z[i, j - 1]) / 2
+        slope = atan(hypot(dz_dx, dz_dy))
+        aspect = atan(-dz_dx, dz_dy)
+        shade[i, j] = clamp(
+            sin(alt) * cos(slope) + cos(alt) * sin(slope) * cos(az - aspect),
+            0.0, 1.0,
+        )
+    end
+    return shade
+end
+
+"""
+    plot_bathymetry(lon, lat, elevation; ...)
+    plot_bathymetry(ds::TethysDataset; varname = "elevation", ...)
+
+Static bathymetry map of an elevation grid in metres (positive up).
+
+# Keyword Arguments
+- `cmap`: Colour scheme symbol or `ColorScheme`; defaults to `:viridis`.
+- `clims::Union{Nothing, Tuple}`: Value limits; defaults to the finite
+  elevation range.
+- `hillshade::Bool`: Overlay a shaded-relief layer derived from the gradient.
+- `contours::Bool`, `contour_levels::Int`, `contour_color`: Optional isobaths.
+- `coastline`: Ring collection (or `nothing`) drawn over the field.
+- `title`, `colorbar_title`, `xlabel`, `ylabel`: Labels.
+- `aspect_ratio`: Plot aspect; defaults to the geographic ratio
+  \$1/\\cos\\bar\\varphi\$.
+- `theme_kwargs`: NamedTuple of additional Plots attributes.
+- `kwargs...`: Forwarded to `Plots.heatmap`.
+
+# Returns
+- `Plots.Plot`.
+
+The dataset method reads the field through `Tethys.bathymetry_arrays`, so
+variable spelling and orientation are resolved exactly as elsewhere in the
+ecosystem.
+"""
+function plot_bathymetry(
+    lon::AbstractVector,
+    lat::AbstractVector,
+    elevation::AbstractMatrix;
+    cmap = :viridis,
+    clims = nothing,
+    hillshade::Bool = false,
+    contours::Bool = false,
+    contour_levels::Int = 8,
+    contour_color = :black,
+    coastline = nothing,
+    title::String = "Bathymetry",
+    colorbar_title::Union{String, Nothing} = "Elevation (m)",
+    xlabel::String = "Longitude",
+    ylabel::String = "Latitude",
+    aspect_ratio = nothing,
+    theme_kwargs = NamedTuple(),
+    kwargs...
+)
+    size(elevation) == (length(lon), length(lat)) || error(
+        "Elevation grid $(size(elevation)) must have shape (lon, lat) = " *
+        "($(length(lon)), $(length(lat))).")
+    z = Float64.(elevation)
+    finite = filter(isfinite, z)
+    isempty(finite) && error("Bathymetry grid has no finite values to plot.")
+    limits = isnothing(clims) ? (minimum(finite), maximum(finite)) : clims
+
+    cs = _get_cscheme(cmap)
+    cb_grad = Plots.cgrad(cs.colors)
+    eff_aspect = _resolve_static_aspect_ratio(
+        lat; is_geo = true, aspect_ratio = aspect_ratio
+    )
+
+    p = Plots.heatmap(
+        lon, lat, z';
+        c = cb_grad,
+        clims = limits,
+        title = title,
+        xlabel = xlabel,
+        ylabel = ylabel,
+        aspect_ratio = eff_aspect,
+        colorbar = true,
+        colorbar_title = colorbar_title,
+        theme_kwargs...,
+        kwargs...
+    )
+
+    if hillshade
+        shade = bathymetry_hillshade(z)
+        Plots.heatmap!(
+            p, lon, lat, shade';
+            c = :grays,
+            alpha = 0.35,
+            colorbar = false,
+            label = nothing
+        )
+    end
+
+    if contours
+        Plots.contour!(
+            p, lon, lat, z';
+            levels = contour_levels,
+            color = contour_color,
+            alpha = 0.45,
+            linewidth = 0.6,
+            label = nothing
+        )
+    end
+
+    if !isnothing(coastline)
+        for ring in coastline
+            Plots.plot!(
+                p, ring.lons, ring.lats;
+                linecolor = :black,
+                linewidth = 0.9,
+                label = nothing
+            )
+        end
+    end
+
+    return p
+end
+
+function plot_bathymetry(
+    ds::TethysDataset;
+    varname::AbstractString = "elevation",
+    kwargs...
+)
+    arrays = bathymetry_arrays(ds; varname = varname)
+    return plot_bathymetry(arrays.lon, arrays.lat, arrays.elevation; kwargs...)
+end
+
+"""
+    plot_coastline(rings; region = nothing, color = :black, linewidth = 1.0,
+                   title = "Coastline", aspect_ratio = nothing, kwargs...) -> Plots.Plot
+
+Static map of coastline rings, one polyline per ring.
+
+`region` restricts both the drawn rings and the axis limits to a
+`(lon_min, lon_max, lat_min, lat_max)` window; rings crossing the window are
+drawn whole. `kwargs...` are forwarded to every `Plots.plot!` call.
+"""
+function plot_coastline(
+    rings;
+    region = nothing,
+    color = :black,
+    linewidth::Real = 1.0,
+    title::String = "Coastline",
+    aspect_ratio = nothing,
+    kwargs...
+)
+    isempty(rings) && error("No coastline rings to plot.")
+    if region !== nothing
+        rings = [ring for ring in rings
+                 if !(maximum(ring.lons) < region[1] || minimum(ring.lons) > region[2] ||
+                      maximum(ring.lats) < region[3] || minimum(ring.lats) > region[4])]
+        isempty(rings) && error("No coastline rings intersect region $(region).")
+    end
+
+    lons = reduce(vcat, ring.lons for ring in rings)
+    lats = reduce(vcat, ring.lats for ring in rings)
+    eff_aspect = _resolve_static_aspect_ratio(
+        lats; is_geo = true, aspect_ratio = aspect_ratio
+    )
+    p = Plots.plot(
+        title = title,
+        xlabel = "Longitude",
+        ylabel = "Latitude",
+        aspect_ratio = eff_aspect,
+        legend = false,
+        framestyle = :box
+    )
+    for ring in rings
+        Plots.plot!(p, ring.lons, ring.lats;
+                    linecolor = color, linewidth = linewidth,
+                    label = nothing, kwargs...)
+    end
+    if region !== nothing
+        Plots.xlims!(p, region[1], region[2])
+        Plots.ylims!(p, region[3], region[4])
+    end
+    return p
+end
+
+# =============================================================================
+# Section 9: Habitat Suitability
+# =============================================================================
+
+"""
+    plot_habitat_suitability(lon, lat, suitability; ...)
+    plot_habitat_suitability(ds::TethysDataset; varname = "suitability", ...)
+
+Static map of predicted habitat suitability over a grid.
+
+# Keyword Arguments
+- `captures`: Optional capture table (`lon`, `lat`, optionally `count`);
+  presence records are drawn as markers sized by count.
+- `cmap`: Colour scheme, default `:viridis`.
+- `clims`: Value limits; default `[0, 1]` for probability-like values,
+  otherwise the finite range.
+- `coastline`: Optional ring collection drawn in black.
+- `time_index`: Slice of the `:time` axis when `suitability` is a cube.
+- `title`, `colorbar_title`, `xlabel`, `ylabel`: Labels.
+- `aspect_ratio`: Plot aspect; defaults to the geographic ratio.
+- `theme_kwargs`: NamedTuple of additional Plots attributes.
+- `kwargs...`: Forwarded to `Plots.heatmap`.
+
+# Returns
+- `Plots.Plot`.
+"""
+function plot_habitat_suitability(
+    lon::AbstractVector,
+    lat::AbstractVector,
+    suitability::AbstractArray{<:Real};
+    captures = nothing,
+    cmap = :viridis,
+    clims = nothing,
+    coastline = nothing,
+    time_index::Union{Nothing, Int} = nothing,
+    title::String = "Habitat suitability",
+    colorbar_title::Union{String, Nothing} = "Suitability",
+    xlabel::String = "Longitude",
+    ylabel::String = "Latitude",
+    aspect_ratio = nothing,
+    theme_kwargs = NamedTuple(),
+    kwargs...
+)
+    z = if ndims(suitability) == 3
+        k = time_index === nothing ? size(suitability, 3) : time_index
+        @view suitability[:, :, k]
+    else
+        suitability
+    end
+    z = Float64.(z)
+    size(z) == (length(lon), length(lat)) || error(
+        "Suitability grid $(size(z)) must have shape (lon, lat) = " *
+        "($(length(lon)), $(length(lat))).")
+    finite = filter(isfinite, z)
+    isempty(finite) && error("Habitat suitability has no finite values to plot.")
+    limits = if !isnothing(clims)
+        clims
+    elseif all(0.0 .<= finite .<= 1.0)
+        (0.0, 1.0)
+    else
+        (minimum(finite), maximum(finite))
+    end
+
+    cs = _get_cscheme(cmap)
+    cb_grad = Plots.cgrad(cs.colors)
+    eff_aspect = _resolve_static_aspect_ratio(
+        lat; is_geo = true, aspect_ratio = aspect_ratio)
+    p = Plots.heatmap(
+        lon, lat, z';
+        c = cb_grad,
+        clims = limits,
+        title = title,
+        xlabel = xlabel,
+        ylabel = ylabel,
+        aspect_ratio = eff_aspect,
+        colorbar = true,
+        colorbar_title = colorbar_title,
+        theme_kwargs...,
+        kwargs...
+    )
+
+    if captures !== nothing && nrow(DataFrames.DataFrame(captures)) > 0
+        table = DataFrames.DataFrame(captures)
+        marker_size = hasproperty(table, :count) ?
+            max.(1.5, 1.5 .+ 2.5 .* log1p.(Float64.(table.count))) : 3.0
+        Plots.scatter!(
+            p, table.lon, table.lat;
+            markersize = marker_size,
+            markercolor = :white,
+            markerstrokecolor = :black,
+            markerstrokewidth = 0.5,
+            markeralpha = 0.8,
+            label = nothing
+        )
+    end
+
+    if !isnothing(coastline)
+        for ring in coastline
+            Plots.plot!(p, ring.lons, ring.lats;
+                        linecolor = :black, linewidth = 0.9, label = nothing)
+        end
+    end
+    return p
+end
+
+function plot_habitat_suitability(
+    ds::TethysDataset;
+    varname::AbstractString = "suitability",
+    kwargs...
+)
+    haskey(ds.variables, varname) || error(
+        "Dataset has no $(repr(varname)) variable. Declared: " *
+        join(sort!(collect(keys(ds.variables))), ", ") * ".")
+    lon, _ = Tethys.axis(ds, :lon)
+    lat, _ = Tethys.axis(ds, :lat)
+    return plot_habitat_suitability(
+        Float64.(lon), Float64.(lat), ds.variables[varname].data; kwargs...)
+end
+
+"""
+    plot_partial_effect(x, y; ribbon = nothing, ...)
+
+Line plot of a partial-dependence curve, optionally with an uncertainty
+ribbon.
+
+# Keyword Arguments
+- `ribbon`: `nothing`, a half-width vector, or a matrix with lower and upper
+  bounds as columns.
+- `color`, `linewidth`, `marker`: line styling.
+- `ribbon_alpha`: Ribbon transparency.
+- `title`, `xlabel`, `ylabel`: Labels.
+- `kwargs...`: Forwarded to `Plots.plot`.
+
+# Returns
+- `Plots.Plot`.
+"""
+function plot_partial_effect(
+    x::AbstractVector{<:Real},
+    y::AbstractVector{<:Real};
+    ribbon = nothing,
+    color = :navy,
+    linewidth::Real = 1.8,
+    marker = :circle,
+    ribbon_alpha::Real = 0.25,
+    title::String = "Partial effect",
+    xlabel::String = "Covariate",
+    ylabel::String = "Predicted suitability",
+    kwargs...
+)
+    length(x) == length(y) || error(
+        "x has $(length(x)) values but y has $(length(y)).")
+    p = Plots.plot(
+        x, y;
+        color = color,
+        linewidth = linewidth,
+        marker = marker,
+        markersize = 3,
+        title = title,
+        xlabel = xlabel,
+        ylabel = ylabel,
+        legend = false,
+        kwargs...
+    )
+    if ribbon !== nothing
+        lower, upper = if ribbon isa AbstractMatrix
+            (ribbon[:, 1], ribbon[:, end])
+        else
+            (y .- ribbon, y .+ ribbon)
+        end
+        Plots.plot!(p, x, lower; linealpha = 0, fillrange = upper,
+                    fillcolor = color, fillalpha = ribbon_alpha, label = nothing)
+    end
+    return p
+end
+
