@@ -96,8 +96,7 @@ limitations of the design (Section 8).
 
 TethysPlots [@Choi2026TethysPlots] depends on Tethys for core geometry, coordinate
 reference systems, tessellation, and spatial interpolation [@Choi2026Tethys].
-Downstream packages in the
-ecosystem use TethysPlots to render fitted fields and diagnostics: TethysBayes for
+Downstream packages in the ecosystem use TethysPlots to render fitted fields and diagnostics: TethysBayes for
 Bayesian spatio-temporal models and posterior predictive checks, TethysDrift for
 Lagrangian particle tracking, and TethysBio for individual-based ecological dynamics.
 The dependency direction is deliberate. Tethys owns geometric and numerical
