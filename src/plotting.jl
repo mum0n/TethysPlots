@@ -2236,7 +2236,7 @@ Static bathymetry map of an elevation grid in metres (positive up).
 # Returns
 - `Plots.Plot`.
 
-The dataset method reads the field through `Tethys.bathymetry_arrays`, so
+The dataset method reads the field through `TethysClimateData.bathymetry_arrays`, so
 variable spelling and orientation are resolved exactly as elsewhere in the
 ecosystem.
 """

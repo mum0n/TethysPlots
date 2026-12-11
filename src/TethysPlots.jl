@@ -21,6 +21,7 @@ using StatsBase
 using ColorSchemes
 using Plots
 using Tethys
+using TethysClimateData
 
 # Include modules
 include("leaflet.jl")
